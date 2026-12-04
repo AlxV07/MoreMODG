@@ -108,6 +108,41 @@ function latestAssignment(syllabus, week, calendarDay, startDay = 1) {
 
 let currentCourses = [];
 
+function makeCourseRowClickable(course) {
+  const original = course.row;
+  if (original.tagName !== 'A') return;
+  const title = original.querySelector('.font-semibold');
+  if (!title) return;
+
+  const row = document.createElement('div');
+  row.className = `${original.className} moremodg-course-row`;
+  row.style.cursor = 'pointer';
+  row.append(...original.childNodes);
+  original.replaceWith(row);
+  course.row = row;
+
+  const link = document.createElement('a');
+  link.href = original.getAttribute('href');
+  link.style.color = 'inherit';
+  link.style.textDecoration = 'none';
+  link.append(...title.childNodes);
+  title.append(link);
+
+  // Let enrollment details and embedded controls handle their own clicks.
+  const controls = 'a, button, input, select, textarea, label, summary, [role="button"], [id^="course-enrollments-"]';
+  function openCourse(event) {
+    if (event.defaultPrevented || event.button > 1 || event.target.closest(controls)) return;
+    if (event.button === 1 || event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      window.open(link.href, '_blank', 'noopener,noreferrer');
+    } else {
+      link.click();
+    }
+  }
+  row.addEventListener('click', openCourse);
+  row.addEventListener('auxclick', openCourse);
+}
+
 function enhanceHomeCourses() {
   if (currentCourses.length && currentCourses.every((course) => course.row.isConnected)) return;
   const { courses, schedulePanel } = courseScheduleData();
@@ -121,24 +156,10 @@ function enhanceHomeCourses() {
     const grid = course.row.firstElementChild;
     const actions = grid?.lastElementChild;
     if (!actions) { unmatched = true; return; }
-    // Keep navigation on the title so meeting and toggle buttons are not
-    // nested inside an anchor (which would also navigate to the course).
-    let wrapper = course.row;
-    if (wrapper.tagName === 'A') {
-      const courseUrl = wrapper.getAttribute('href');
-      const original = wrapper;
-      wrapper = document.createElement('div');
-      wrapper.className = `${original.className} moremodg-course-row`;
-      wrapper.append(...original.childNodes);
-      original.replaceWith(wrapper);
-      course.row = wrapper;
-      const title = wrapper.querySelector('.font-semibold');
-      const titleLink = document.createElement('a');
-      titleLink.href = courseUrl;
-      titleLink.className = 'tw-link';
-      titleLink.textContent = title.textContent;
-      title.replaceChildren(titleLink);
-    }
+    const meetingUrl = new URL(meeting.href, location.href);
+    if (!/^https?:$/.test(meetingUrl.protocol)) { unmatched = true; return; }
+    makeCourseRowClickable(course);
+
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'btn btn-sm btn-white';
@@ -163,8 +184,6 @@ function enhanceHomeCourses() {
     button.dataset.moremodgJoinClass = 'true';
     button.title = `Go to Class: ${meeting.name}`;
     button.setAttribute('aria-label', `Go to Class: ${meeting.name} (opens in a new tab)`);
-    const meetingUrl = new URL(meeting.href, location.href);
-    if (!/^https?:$/.test(meetingUrl.protocol)) { unmatched = true; return; }
     button.addEventListener('click', () => window.open(meetingUrl.href, '_blank', 'noopener,noreferrer'));
     actions.classList.remove('flex-wrap');
     actions.classList.add('flex-nowrap');
@@ -178,7 +197,7 @@ function enhanceHomeCourses() {
     const upcomingLabel = [...item.querySelectorAll('div')]
       .find((node) => cleanText(node.textContent) === 'Upcoming');
     meeting.upcoming = upcomingLabel?.parentElement || null;
-    if (meeting.upcoming) wrapper.append(meeting.upcoming);
+    if (meeting.upcoming) course.row.append(meeting.upcoming);
     item.remove();
     // Keep the existing teacher and assessment controls functional.
   });
@@ -304,21 +323,234 @@ async function setup() {
   }
 }
 
-function calendarWeek(date = new Date()) {
-  const copy = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-  copy.setUTCDate(copy.getUTCDate() + 4 - (copy.getUTCDay() || 7));
-  const yearStart = new Date(Date.UTC(copy.getUTCFullYear(), 0, 1));
-  return Math.ceil((((copy - yearStart) / 86400000) + 1) / 7);
+const DAY_MS = 86400000;
+
+function localDateKey(date = new Date()) {
+  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
+}
+
+function schoolYearStart(date) {
+  function firstMonday(year) {
+    const jan4 = Date.UTC(year, 0, 4);
+    const isoWeekOne = jan4 - ((new Date(jan4).getUTCDay() + 6) % 7) * DAY_MS;
+    return isoWeekOne + (START_CALENDAR_WEEK - 1) * 7 * DAY_MS;
+  }
+  const year = new Date(date).getUTCFullYear();
+  const start = firstMonday(year);
+  return date < start ? firstMonday(year - 1) : start;
+}
+
+// Portal break dates for 2026–27, including both endpoints.
+const SCHOOL_BREAKS = [
+  ['2026-11-23', '2026-11-29'],
+  ['2026-12-21', '2027-01-10'],
+  ['2027-03-25', '2027-03-31']
+].map(([first, last]) => [Date.parse(first), Date.parse(last)]);
+
+function schoolDay(date) {
+  const weekday = new Date(date).getUTCDay();
+  if (!weekday || weekday === 6) return false;
+  return !SCHOOL_BREAKS.some(([first, last]) => date >= first && date <= last);
+}
+
+function schoolDaysBetween(from, to) {
+  if (from > to) return -schoolDaysBetween(to, from);
+  let count = 0;
+  for (let date = from + DAY_MS; date <= to; date += DAY_MS) {
+    if (schoolDay(date)) count++;
+  }
+  return count;
+}
+
+function todayPosition(today = Date.parse(localDateKey())) {
+  while (!schoolDay(today)) today -= DAY_MS;
+  const start = schoolYearStart(today);
+  return { index: Math.max(0, schoolDaysBetween(start - DAY_MS, today) - 1), date: today };
 }
 
 function defaultModgWeek() {
-  const offset = (calendarWeek() - START_CALENDAR_WEEK + 52) % 52;
-  return Math.min(MAX_MODG_WEEK, offset + 1);
+  return Math.min(MAX_MODG_WEEK, 1 + Math.floor(todayPosition().index / 5));
 }
 
 function defaultModgDay() {
-  const day = new Date().getDay(); // Sunday = 0, Monday = 1
-  return Math.min(5, Math.max(1, day || 1));
+  return new Date(todayPosition().date).getUTCDay();
+}
+
+function progressKey(title) {
+  const student = location.pathname.split('/')[2];
+  return `moremodg-progress/${student}/${cleanText(title)}`;
+}
+
+function savedProgress(title, date) {
+  if (/\(LS\)/i.test(title)) return null;
+  const raw = localStorage.getItem(progressKey(title));
+  if (!raw) return null;
+  const [index, anchor] = raw.split('/').map(Number);
+  return Number.isInteger(index) && Number.isFinite(anchor)
+    ? index + schoolDaysBetween(anchor, date) : null;
+}
+
+function visibilityKey(title) {
+  return `moremodg-visible/${location.pathname.split('/')[2]}/${cleanText(title)}`;
+}
+
+function enhanceWeeklyList() {
+  if (!/^\/students\/[^/]+\/weeklylist\/?$/.test(location.pathname)) return;
+  // Assignment List entries are draggable too. Only progress panels have course controls.
+  const progressRow = '#app .tw-panel[data-draggable]:has(input[id^="visible-checkbox-"])';
+  const rows = () => [...document.querySelectorAll(progressRow)];
+  const picker = () => document.querySelector('#app input.flatpickr-input');
+  const observedVisibility = new WeakMap();
+  function syncVisibility(row, title) {
+    const checkbox = row.querySelector('input[id^="visible-checkbox-"]');
+    if (!checkbox || observedVisibility.get(checkbox) === checkbox.checked) return;
+    observedVisibility.set(checkbox, checkbox.checked);
+    const key = visibilityKey(title);
+    if (checkbox.checked) localStorage.removeItem(key);
+    else localStorage.setItem(key, 'hidden');
+  }
+  function coursePosition(row, index) {
+    const [week, day] = row.querySelectorAll('select');
+    if (!week?.options.length || !day) return null;
+    const lastWeek = Math.max(...Array.from(week.options, option => Number(option.value)));
+    index = Math.max(0, Math.min(index, lastWeek * 5 - 1));
+    return [[week, String(1 + Math.floor(index / 5))], [day, String(1 + index % 5)]];
+  }
+  function setField(field, value) {
+    if (field.value === value) return;
+    field.value = value;
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  function refresh() {
+    const list = rows();
+    const input = picker();
+    const actions = document.getElementById('moremodg-progress-actions');
+    const activeTab = document.querySelector('#app #tabs-nav a.active');
+    const showButton = list.length && (!activeTab || cleanText(activeTab.textContent) === 'Syllabi Progress');
+    if (actions) actions.hidden = !showButton;
+    if (!showButton || !input) return;
+    const selectedDate = Date.parse(input.value);
+    if (!Number.isFinite(selectedDate)) return;
+    for (const row of list) {
+      const title = row.querySelector('.grow')?.textContent;
+      if (!title) continue;
+      syncVisibility(row, title);
+      if (/\(LS\)/i.test(title) || row.dataset.moremodgProgress === String(selectedDate)) continue;
+      row.dataset.moremodgProgress = String(selectedDate);
+      const index = savedProgress(title, selectedDate);
+      if (index !== null) coursePosition(row, index)?.forEach(([field, value]) => setField(field, value));
+    }
+    if (actions) return;
+    const group = document.createElement('div');
+    group.id = 'moremodg-progress-actions';
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'btn btn-md btn-white w-48 shrink-0 justify-center';
+    save.textContent = 'Save Self-Paced Progress';
+    const status = document.createElement('div');
+    status.className = 'text-xs text-gray-600';
+    status.setAttribute('role', 'status');
+    save.onclick = () => {
+      const date = Date.parse(input.value);
+      if (!Number.isFinite(date)) return;
+      let count = 0;
+      for (const row of rows()) {
+        const title = row.querySelector('.grow')?.textContent;
+        const [week, day] = row.querySelectorAll('select');
+        if (!title || /\(LS\)/i.test(title) || !week?.value || !day?.value) continue;
+        const index = (Number(week.value) - 1) * 5 + Number(day.value) - 1;
+        localStorage.setItem(progressKey(title), `${index}/${date}`);
+        row.dataset.moremodgProgress = String(date);
+        count++;
+      }
+      status.textContent = count ? `Saved ${count} self-paced course${count === 1 ? '' : 's'} for ${input.value}.` : 'No self-paced courses to save.';
+    };
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.id = 'moremodg-advance-all';
+    button.className = 'btn btn-md btn-blue-secondary w-48 shrink-0 justify-center';
+    button.textContent = 'Advance All to Today';
+    button.onclick = async () => {
+      const today = todayPosition();
+      const date = today.date;
+      const previous = Date.parse(input.value);
+      if (!Number.isFinite(previous)) return;
+      const targets = new Map();
+      for (const row of rows()) {
+        const title = row.querySelector('.grow')?.textContent;
+        if (!title) continue;
+        if (/\(LS\)/i.test(title)) {
+          targets.set(title, today.index);
+          continue;
+        }
+        const [week, day] = row.querySelectorAll('select');
+        if (!week?.value || !day?.value) continue;
+        const current = (Number(week.value) - 1) * 5 + Number(day.value) - 1;
+        const index = savedProgress(title, date) ?? current + schoolDaysBetween(previous, date);
+        targets.set(title, index);
+        localStorage.setItem(progressKey(title), `${index}/${date}`);
+      }
+      button.disabled = true;
+      try {
+        input.dataset.moremodgDate = new Date(date).toISOString().slice(0, 10);
+        document.dispatchEvent(new Event('moremodg-weekly-date'));
+        // Vue can replace the rows after a date change and the day menu after a week change.
+        const nextRender = () => new Promise(resolve => requestAnimationFrame(resolve));
+        await nextRender();
+        function targetFor(row) {
+          const title = row.querySelector('.grow')?.textContent;
+          return targets.has(title) ? coursePosition(row, targets.get(title)) : null;
+        }
+        for (const fieldIndex of [0, 1]) {
+          for (const row of rows()) {
+            const target = targetFor(row);
+            if (target) setField(...target[fieldIndex]);
+          }
+          await nextRender();
+        }
+        const updated = rows().filter(row => targetFor(row)?.every(([field, value]) => field.value === value)).length;
+        status.textContent = `Updated ${updated} of ${targets.size} courses for ${input.value}.`;
+      } finally {
+        button.disabled = false;
+      }
+    };
+    function actionRow(control, id, text) {
+      const row = document.createElement('div');
+      row.className = 'flex flex-wrap items-center gap-x-3 gap-y-1';
+      const description = document.createElement('span');
+      description.className = 'text-sm font-semibold';
+      description.style.flex = '1 1 16rem';
+      description.id = id;
+      description.textContent = text;
+      control.setAttribute('aria-describedby', id);
+      row.append(control, description);
+      return row;
+    }
+    group.className = 'space-y-3';
+    group.append(
+      actionRow(save, 'moremodg-save-help', 'Choose a week and day for each self-paced course below, then save those choices for the selected start date.'),
+      actionRow(button, 'moremodg-advance-help', 'Move the list date and all courses to the current school day. Teacher-led courses follow the school calendar. Self-paced courses advance from their saved progress.')
+    );
+    group.append(status);
+    status.classList.add('empty:hidden');
+    const dateRow = input.closest('.flex.items-center');
+    if (dateRow) dateRow.after(group);
+    else list[0].parentElement.before(group);
+  }
+  document.addEventListener('change', event => {
+    if (event.target === picker()) { refresh(); return; }
+    const row = event.target.closest(progressRow);
+    const title = row?.querySelector('.grow')?.textContent;
+    if (!title) return;
+    if (event.target.matches('input[id^="visible-checkbox-"]')) {
+      syncVisibility(row, title);
+      return;
+    }
+
+  });
+  refresh();
+  new MutationObserver(refresh).observe(document.body, { childList: true, subtree: true });
+  window.addEventListener('focus', refresh);
 }
 
 function resetHomeSelectionOnDirectLoad() {
@@ -394,6 +626,9 @@ function renderPanel(data) {
   weeks.forEach((week) => weekSelect.add(new Option(`MODG Week ${week}`, week)));
   weekSelect.value = String(weeks.includes(saved) ? saved : weeks.includes(defaultModgWeek()) ? defaultModgWeek() : weeks[0]);
   function updateDays() {
+    const today = todayPosition();
+    const calendarWeek = Math.min(MAX_MODG_WEEK, 1 + Math.floor(today.index / 5));
+    const calendarDay = new Date(today.date).getUTCDay();
     const week = Number(weekSelect.value);
     const days = [1, 2, 3, 4, 5];
     const savedDay = localStorage.getItem('moremodgSelectedDay');
@@ -406,6 +641,8 @@ function renderPanel(data) {
     data.syllabi.forEach((syllabus) => {
       const section = document.createElement('section'); section.className = 'border-t border-gray-200 mt-3 pt-3';
       section.innerHTML = `<h3 class="font-semibold text-gray-600 text-sm mb-1"><a class="tw-link"></a></h3><div class="assignment prose prose-sm max-w-none text-gray-700"></div>`;
+      section.dataset.visibilityKey = visibilityKey(syllabus.title);
+      section.hidden = localStorage.getItem(section.dataset.visibilityKey) === 'hidden';
       const syllabusLink = section.querySelector('h3 a');
       syllabusLink.textContent = syllabus.title;
       const syllabusUrl = new URL(syllabus.url);
@@ -426,8 +663,12 @@ function renderPanel(data) {
         if (meeting.upcoming) assignmentBody.before(meeting.upcoming);
       });
       const selectedDays = daySelect.value === 'all' ? days : [Number(daySelect.value)];
+      const position = savedProgress(syllabus.title, today.date);
       selectedDays.forEach((day) => {
-        const assignment = latestAssignment(syllabus, week, day, startDay);
+        const offset = (week - calendarWeek) * 5 + day - calendarDay;
+        const index = position === null ? null : Math.max(0, Math.min(position + offset, Math.max(...syllabus.weeks.map(entry => entry.week)) * 5 - 1));
+        const assignment = index === null ? latestAssignment(syllabus, week, day, startDay)
+          : latestAssignment(syllabus, Math.floor(index / 5) + 1, index % 5 + 1, 1);
         const dayBlock = document.createElement('div');
         dayBlock.className = selectedDays.length > 1 ? 'mb-3' : '';
         const label = document.createElement('div');
@@ -490,7 +731,7 @@ function enhanceSyllabusPage() {
   const infoPanel = document.createElement('div');
   infoPanel.id = 'moremodg-week-info';
   infoPanel.className = 'absolute right-0 top-full z-10 mt-2 hidden w-80 rounded border border-gray-200 bg-white p-3 text-left text-xs text-gray-600 shadow-lg';
-  infoPanel.textContent = 'Automatic week selection maps Week 36 of the year to MODG Week 1, then advances one MODG week per calendar week for 32 weeks. The button jumps to the exact week when available, or the closest earlier week. On the home page, syllabus Day 1 starts on the matching class meeting weekday, and later days skip weekends. Courses without a matching meeting weekday start on Monday. The unified syllabus shows the most recent nonblank assignment within seven calendar days of the selected weekday. Families using different school calendars may need to select a week manually. (Click elsewhere to close.)';
+  infoPanel.textContent = 'Automatic week selection maps Week 36 of the year to MODG Week 1, then advances one MODG week per school week for 32 weeks. For 2026–27, progress pauses November 23–29, December 21–January 10, and March 25–31. The button jumps to the exact week when available, or the closest earlier week. On the home page, syllabus Day 1 starts on the matching class meeting weekday, and later days skip weekends. Courses without a matching meeting weekday start on Monday. The unified syllabus shows the most recent nonblank assignment within seven calendar days of the selected weekday. Families using different school calendars may need to select a week manually. (Click elsewhere to close.)';
 
   const actionGroup = document.createElement('div');
   actionGroup.className = 'inline-flex items-center overflow-hidden rounded-md border border-gray-300';
@@ -679,6 +920,14 @@ function enhanceStudentWorkLayout() {
   }
 }
 
+window.addEventListener('storage', event => {
+  if (event.key && !event.key.startsWith('moremodg-visible/')) return;
+  document.querySelectorAll('#moremodg-body section[data-visibility-key]').forEach(section => {
+    const key = section.dataset.visibilityKey;
+    if (!event.key || event.key === key) section.hidden = localStorage.getItem(key) === 'hidden';
+  });
+});
+
 chrome.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
   if (message?.type === 'MODG_SETUP') { setup().then(sendResponse).catch((error) => sendResponse({ ok: false, error: error.message })); return true; }
 });
@@ -690,6 +939,7 @@ chrome.storage.local.get([STORAGE_KEYS.home, STORAGE_KEYS.data, STORAGE_KEYS.ena
 chrome.storage.local.get(STORAGE_KEYS.enabled).then(({ modgEnabled }) => {
   if (!modgEnabled) return;
   if (studentHomePath()) enhanceHomeCourses();
+  enhanceWeeklyList();
   enhanceSyllabusPage();
   enhanceStudentWorkFilter();
   enhanceStudentWorkLayout();

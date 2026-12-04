@@ -28,6 +28,12 @@
   },
   "content_scripts": [
     {
+      "matches": ["https://families.modg.org/students/*/weeklylist*"],
+      "js": ["weekly-calendar.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
       "matches": [
         "https://families.modg.org/students/*",
         "https://families.modg.org/students/*/studentwork",
