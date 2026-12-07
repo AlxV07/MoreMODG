@@ -453,6 +453,51 @@ function renderPanel(data) {
   updateDays();
 }
 
+function enhanceSyllabusIndex() {
+  const table = document.getElementById('syllabi-table');
+  if (!table) return;
+
+  if (!document.getElementById('moremodg-syllabus-row-style')) {
+    const style = document.createElement('style');
+    style.id = 'moremodg-syllabus-row-style';
+    style.textContent = '#syllabi-table tbody tr.moremodg-syllabus-row:hover { background-color: rgba(15, 23, 42, 0.08); }';
+    document.head.appendChild(style);
+  }
+
+  if (!table.dataset.moremodgRowsClickable) {
+    table.dataset.moremodgRowsClickable = 'true';
+    table.addEventListener('click', (event) => {
+      if (event.button !== 0 || event.target.closest('a, button, input, select, textarea')) return;
+      const row = event.target.closest('tbody tr');
+      const link = row?.querySelector('a[href^="/syllabi/"], a[href^="/customsyllabi/"]');
+      if (!link) return;
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+        window.open(link.href, '_blank', 'noopener,noreferrer');
+      } else {
+        window.location.assign(link.href);
+      }
+    });
+    table.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      const row = event.target.closest('tbody tr');
+      if (!row || event.target !== row) return;
+      const link = row.querySelector('a[href^="/syllabi/"], a[href^="/customsyllabi/"]');
+      if (!link) return;
+      event.preventDefault();
+      link.click();
+    });
+  }
+
+  table.querySelectorAll('tbody tr').forEach((row) => {
+    const link = row.querySelector('a[href^="/syllabi/"], a[href^="/customsyllabi/"]');
+    if (!link) return;
+    row.tabIndex = 0;
+    row.setAttribute('aria-label', `Open ${cleanText(row.cells[0]?.textContent || 'syllabus')}`);
+    row.classList.add('moremodg-syllabus-row');
+    row.style.cursor = 'pointer';
+  });
+}
+
 function enhanceSyllabusPage() {
   const weekSelect = document.getElementById('select-week');
   if (!weekSelect || document.getElementById('moremodg-jump-today')) return;
@@ -690,9 +735,12 @@ chrome.storage.local.get([STORAGE_KEYS.home, STORAGE_KEYS.data, STORAGE_KEYS.ena
 chrome.storage.local.get(STORAGE_KEYS.enabled).then(({ modgEnabled }) => {
   if (!modgEnabled) return;
   if (studentHomePath()) enhanceHomeCourses();
+  enhanceSyllabusIndex();
   enhanceSyllabusPage();
   enhanceStudentWorkFilter();
   enhanceStudentWorkLayout();
+  const syllabusIndexObserver = new MutationObserver(enhanceSyllabusIndex);
+  syllabusIndexObserver.observe(document.documentElement, { childList: true, subtree: true });
   const studentWorkObserver = new MutationObserver(enhanceStudentWorkFilter);
   studentWorkObserver.observe(document.documentElement, {
     childList: true,
@@ -703,6 +751,9 @@ chrome.storage.local.get(STORAGE_KEYS.enabled).then(({ modgEnabled }) => {
   window.setTimeout(enhanceStudentWorkFilter, 250);
   window.setTimeout(enhanceStudentWorkFilter, 1000);
   window.setTimeout(enhanceStudentWorkFilter, 2500);
+  window.setTimeout(enhanceSyllabusIndex, 250);
+  window.setTimeout(enhanceSyllabusIndex, 1000);
+  window.setTimeout(enhanceSyllabusIndex, 2500);
   window.setTimeout(enhanceStudentWorkLayout, 250);
   window.setTimeout(enhanceStudentWorkLayout, 1000);
   window.setTimeout(enhanceStudentWorkLayout, 2500);

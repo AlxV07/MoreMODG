@@ -2,7 +2,7 @@
 
 **Last Updated: Sun Nov 22, 2026**
 
-**Current version: 0.2.0 alpha**
+**Current version: 0.3.0 alpha**
 
 A Chrome extension adding enhancements to the Mother of Divine Grace School student family portal.
 
